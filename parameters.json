@@ -1,0 +1,57 @@
+{
+  "version": 1,
+  "type": "synthetic-data",
+  "info": {
+    "name": "OpenAI Egg Generator",
+    "description": "Generates cracked egg images and labels using OpenAI GPT Image models."
+  },
+  "parameters": [
+    {
+      "name": "OpenAI API key",
+      "type": "secret",
+      "param": "openai-api-key",
+      "help": "Your OpenAI API key"
+    },
+    {
+      "name": "Prompt",
+      "type": "string",
+      "param": "prompt",
+      "multiline": true,
+      "value": "High quality image of eggs in a tray. One egg has a small visible crack. Industrial inspection camera. Natural lighting.",
+      "help": "Describe the image to generate"
+    },
+    {
+      "name": "Label",
+      "type": "string",
+      "param": "label",
+      "value": "cracked-egg",
+      "help": "Label for the uploaded images"
+    },
+    {
+      "name": "Number of images",
+      "type": "int",
+      "param": "count",
+      "value": 5,
+      "help": "Each image is a paid API call"
+    },
+    {
+      "name": "Model",
+      "type": "string",
+      "param": "model",
+      "value": "gpt-image-2.6-flare",
+      "help": "OpenAI image model ID"
+    },
+    {
+      "name": "Upload category",
+      "type": "select",
+      "param": "upload-category",
+      "value": "split",
+      "valid": [
+        { "label": "Split between training and testing", "value": "split" },
+        { "label": "Training", "value": "training" },
+        { "label": "Testing", "value": "testing" }
+      ],
+      "help": "Where the generated images are added in your project"
+    }
+  ]
+}
