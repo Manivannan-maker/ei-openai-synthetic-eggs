@@ -1,0 +1,14 @@
+{
+  "name": "ei-openai-synthetic-eggs",
+  "version": "1.0.0",
+  "description": "OpenAI synthetic data block for Edge Impulse",
+  "type": "module",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "dotenv": "^16.6.1",
+    "openai": "^5.23.2"
+  }
+}
