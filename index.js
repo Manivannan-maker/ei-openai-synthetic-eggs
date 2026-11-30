@@ -1,6 +1,9 @@
 import fs from "fs";
 import path from "path";
-import { editImage } from "./synthetic-generator.js";
+import sharp from "sharp";
+import OpenAI from "openai";
+import { generateCrackedEgg } from "./crack-generator.js";
+import { detectEggs, drawEggBoxes } from "./egg-detector.js";
 
 // Parse args: a flag followed by another flag (or nothing) is treated as true
 const args = {};
@@ -14,59 +17,127 @@ for (let i = 0; i < argv.length; i++) {
 }
 console.log("Received args:", Object.keys(args).join(", "));
 
-const prompt = args["prompt"];
-if (!prompt) throw new Error("--prompt is required");
+const prompt = args["prompt"] ??
+    "Add a realistic hairline crack to the shell of this egg, with fine branching lines and a slight shadow inside the crack.";
 const inputImage = args["input-image"];
 if (!inputImage) throw new Error("--input-image is required");
 
-const label = args["label"] ?? "cracked-egg";
+const labels = { cracked: args["label-cracked"] ?? "Cracked", intact: args["label-intact"] ?? "Intact" };
+const minZoom = parseFloat(args["min-zoom"] ?? "0.7");
+const crackPartial = args["crack-partial"] !== "false";
+const visionModel = args["vision-model"] ?? "gpt-5.4";
+const detectOnly = args["detect-only"] === "true";
+const crackCount = parseInt(args["cracks-per-image"] ?? "1", 10);
 const count = parseInt(args["count"] ?? "1", 10);
 const model = args["model"] ?? "gpt-image-2.6-flare";
-const size = args["size"] ?? "1024x1024";
+const minCrack = parseFloat(args["min-crack"] ?? "0.25");
+const maxCrack = parseFloat(args["max-crack"] ?? "0.85");
+const outSize = parseInt(args["output-size"] ?? "640", 10);
 const category = args["upload-category"] ?? "split";
 const jobId = args["synthetic-data-job-id"];
 const skipUpload = args["skip-upload"] === "true";
 
 const apiKey = args["openai-api-key"] ?? process.env.OPENAI_API_KEY;
-if (!(apiKey ?? "").startsWith("sk-")) throw new Error("No OpenAI key starting with sk- was received.");
+if (!process.env.STUB_EDIT && !(apiKey ?? "").startsWith("sk-")) {
+    throw new Error("No OpenAI key starting with sk- was received.");
+}
+const client = new OpenAI({ apiKey: apiKey ?? "stub" });
 
 const eiKey = process.env.EI_PROJECT_API_KEY;
 const host = process.env.EI_INGESTION_HOST ?? "edgeimpulse.com";
 const ingestion = `https://ingestion.${host}`;
 if (!skipUpload && !eiKey) throw new Error("EI_PROJECT_API_KEY is not set");
 
-// Load the input image from a URL or from the input/ folder
+function toDirectUrl(url) {
+    const m = url.match(/^https?:\/\/github\.com\/([^/]+)\/([^/]+)\/blob\/(.+)$/);
+    return m ? `https://raw.githubusercontent.com/${m[1]}/${m[2]}/${m[3]}` : url;
+}
+function sniffMime(buf) {
+    if (buf[0] === 0xff && buf[1] === 0xd8 && buf[2] === 0xff) return "image/jpeg";
+    if (buf[0] === 0x89 && buf.toString("ascii", 1, 4) === "PNG") return "image/png";
+    if (buf.toString("ascii", 0, 4) === "RIFF" && buf.toString("ascii", 8, 12) === "WEBP") return "image/webp";
+    return null;
+}
 async function loadInput(ref) {
+    let buf;
     if (/^https?:\/\//i.test(ref)) {
-        const res = await fetch(ref);
+        const res = await fetch(toDirectUrl(ref));
         if (!res.ok) throw new Error(`Could not download input image: ${res.status}`);
-        const mimeType = (res.headers.get("content-type") ?? "image/jpeg").split(";")[0];
-        return { imageBuffer: Buffer.from(await res.arrayBuffer()), mimeType };
+        buf = Buffer.from(await res.arrayBuffer());
+    } else {
+        buf = fs.readFileSync(path.join("input", path.basename(ref)));
     }
-    const file = path.join("input", path.basename(ref));
-    const ext = path.extname(file).toLowerCase();
-    const mimeType = ext === ".png" ? "image/png" : ext === ".webp" ? "image/webp" : "image/jpeg";
-    return { imageBuffer: fs.readFileSync(file), mimeType };
+    if (!sniffMime(buf)) throw new Error("The input image is not a JPEG, PNG or WebP file. A URL must link directly to the image file.");
+    return buf;
 }
 
-const { imageBuffer, mimeType } = await loadInput(inputImage);
+// Egg boxes: [x, y, width, height] or [x, y, width, height, state]
+//   state "intact" (default) = whole intact egg, may get a new crack
+//   state "partial"          = intact egg cut off by the image edge (labeled intact, never cracked)
+//   state "cracked"          = already cracked in the photo (labeled cracked, never edited)
+// Values above 1 are pixels of the input image, otherwise fractions 0..1.
+async function parseBoxes(raw, imageBuffer) {
+    const list = JSON.parse(raw);
+    if (!Array.isArray(list) || !list.length) throw new Error("--egg-boxes must be a non-empty JSON array");
+    const { info } = await sharp(imageBuffer).rotate().toBuffer({ resolveWithObject: true });
+    return list.map((b) => {
+        if (!Array.isArray(b) || b.length < 4) throw new Error("Each egg box must be [x,y,w,h] or [x,y,w,h,state]");
+        const state = b[4] ?? "intact";
+        if (!["intact", "partial", "cracked"].includes(state)) throw new Error(`Unknown egg state "${state}"`);
+        const nums = b.slice(0, 4);
+        const pixels = nums.some((v) => v > 1);
+        const [x, y, w, h] = pixels ? [nums[0] / info.width, nums[1] / info.height, nums[2] / info.width, nums[3] / info.height] : nums;
+        return { x, y, w, h, state };
+    });
+}
+
+const imageBuffer = await loadInput(inputImage);
 fs.mkdirSync("output", { recursive: true });
 
+// Egg locations: typed in (--egg-boxes), or found automatically by a vision model, once per job
+let eggs;
+if (args["egg-boxes"]) {
+    eggs = await parseBoxes(args["egg-boxes"], imageBuffer);
+    console.log(`Using ${eggs.length} egg boxes from --egg-boxes`);
+} else {
+    eggs = await detectEggs(client, imageBuffer, sniffMime(imageBuffer), visionModel);
+    console.log(`Detected ${eggs.length} eggs with ${visionModel}:`, eggs.map((e) => e.state).join(", "));
+}
+await drawEggBoxes(imageBuffer, eggs, "output/detected-eggs.png"); // local check only, not uploaded
+if (detectOnly) { console.log("Wrote output/detected-eggs.png"); process.exit(0); }
+if (!eggs.some((e) => e.state === "intact")) {
+    throw new Error("No whole intact eggs were found to crack. Check output/detected-eggs.png or pass --egg-boxes.");
+}
+const input = { file: imageBuffer, eggs };
+
+let made = 0;
 for (let i = 0; i < count; i++) {
-    const png = await editImage({ prompt, model, imageBuffer, mimeType, size, apiKey });
-    const name = `${label}-${Date.now()}-${i}.png`;
+    let result;
+    try {
+        result = await generateCrackedEgg({
+            client, model, input, prompt, labels, crackCount, minCrack, maxCrack, outSize, minZoom, crackPartial,
+        });
+    } catch (e) {
+        console.log(`Skipped image ${i + 1}: ${e.message}`);
+        continue;
+    }
+    const { png, boxes, meta } = result;
+    made++;
+    const name = `egg-${Date.now()}-${i}.png`;
     fs.writeFileSync(`output/${name}`, png);
-    console.log(`Generated ${name}`);
+    fs.writeFileSync(`output/${name}.boxes.json`, JSON.stringify(boxes, null, 2)); // for checking locally
+    console.log(`Generated ${name}`, JSON.stringify(meta), `${boxes.filter((b) => b.label === labels.cracked).length} cracked / ${boxes.filter((b) => b.label === labels.intact).length} intact`);
 
     if (skipUpload) continue;
 
     const form = new FormData();
     form.append("data", new Blob([png], { type: "image/png" }), name);
-    const headers = { "x-api-key": eiKey, "x-label": label };
+    const headers = { "x-api-key": eiKey, "x-label": labels.cracked, "x-bounding-boxes": JSON.stringify(boxes) };
     if (jobId) headers["x-synthetic-data-job-id"] = jobId;
 
     const res = await fetch(`${ingestion}/api/${category}/files`, { method: "POST", headers, body: form });
     if (!res.ok) throw new Error(`Upload failed: ${res.status} ${await res.text()}`);
     console.log(`Uploaded ${name}`);
 }
+if (!made) throw new Error("No images could be generated.");
 console.log("Generation completed");
