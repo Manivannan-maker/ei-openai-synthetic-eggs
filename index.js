@@ -3,7 +3,7 @@ import path from "path";
 import sharp from "sharp";
 import OpenAI from "openai";
 import { generateCrackedEgg } from "./crack-generator.js";
-import { detectEggs, drawEggBoxes } from "./egg-detector.js";
+import { findMainEgg, drawEggBoxes } from "./single-egg.js";
 
 // Parse args: a flag followed by another flag (or nothing) is treated as true
 const args = {};
@@ -23,9 +23,8 @@ const inputImage = args["input-image"];
 if (!inputImage) throw new Error("--input-image is required");
 
 const labels = { cracked: args["label-cracked"] ?? "Cracked", intact: args["label-intact"] ?? "Intact" };
-const minZoom = parseFloat(args["min-zoom"] ?? "0.7");
+const minZoom = parseFloat(args["min-zoom"] ?? "1"); // 1 = no crop, keeps the whole egg in view
 const crackPartial = args["crack-partial"] !== "false";
-const visionModel = args["vision-model"] ?? "gpt-5.4";
 const detectOnly = args["detect-only"] === "true";
 const crackCount = parseInt(args["cracks-per-image"] ?? "1", 10);
 const count = parseInt(args["count"] ?? "1", 10);
@@ -94,19 +93,21 @@ async function parseBoxes(raw, imageBuffer) {
 const imageBuffer = await loadInput(inputImage);
 fs.mkdirSync("output", { recursive: true });
 
-// Egg locations: typed in (--egg-boxes), or found automatically by a vision model, once per job
+// Egg location: typed in (--egg-boxes), or the one main egg found locally from its colour (no API call)
 let eggs;
 if (args["egg-boxes"]) {
     eggs = await parseBoxes(args["egg-boxes"], imageBuffer);
     console.log(`Using ${eggs.length} egg boxes from --egg-boxes`);
 } else {
-    eggs = await detectEggs(client, imageBuffer, sniffMime(imageBuffer), visionModel);
-    console.log(`Detected ${eggs.length} eggs with ${visionModel}:`, eggs.map((e) => e.state).join(", "));
+    const egg = await findMainEgg(imageBuffer);
+    if (!egg) throw new Error("Could not find an egg in the input image. Pass --egg-boxes with its position.");
+    eggs = [egg];
+    console.log("Found main egg:", JSON.stringify(egg));
 }
 await drawEggBoxes(imageBuffer, eggs, "output/detected-eggs.png"); // local check only, not uploaded
 if (detectOnly) { console.log("Wrote output/detected-eggs.png"); process.exit(0); }
-if (!eggs.some((e) => e.state === "intact")) {
-    throw new Error("No whole intact eggs were found to crack. Check output/detected-eggs.png or pass --egg-boxes.");
+if (!eggs.some((e) => e.state === "intact" || (crackPartial && e.state === "partial"))) {
+    throw new Error("No egg was found that can be cracked. Check output/detected-eggs.png or pass --egg-boxes.");
 }
 const input = { file: imageBuffer, eggs };
 

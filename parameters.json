@@ -3,7 +3,7 @@
   "type": "synthetic-data",
   "info": {
     "name": "OpenAI Egg Generator",
-    "description": "Adds realistic cracks to eggs in an input photo using OpenAI GPT Image models, and uploads the images with bounding boxes for cracked and intact eggs."
+    "description": "Adds a realistic crack to the egg in a single-egg photo using OpenAI GPT Image models, and uploads the images with a bounding box for the egg."
   },
   "parameters": [
     {
@@ -57,26 +57,12 @@
       "help": "OpenAI image model ID used to draw the cracks"
     },
     {
-      "name": "Vision model",
-      "type": "string",
-      "param": "vision-model",
-      "value": "gpt-5.4",
-      "help": "OpenAI model ID used to find the eggs in the input image (not used when egg boxes are given)"
-    },
-    {
       "name": "Egg boxes",
       "type": "string",
       "param": "egg-boxes",
       "optional": true,
       "value": "",
-      "help": "Optional. JSON array of [x, y, w, h] or [x, y, w, h, state] (state: intact, partial or cracked), as pixels or fractions 0-1. Leave empty to detect eggs automatically."
-    },
-    {
-      "name": "Max cracks per image",
-      "type": "int",
-      "param": "cracks-per-image",
-      "value": 1,
-      "help": "Each image gets between 1 and this many cracked eggs"
+      "help": "Optional. Position of the egg as [[x, y, w, h]], in pixels or fractions 0-1. Leave empty to find the egg automatically from its colour."
     },
     {
       "name": "Min crack length",
@@ -96,8 +82,8 @@
       "name": "Min zoom",
       "type": "float",
       "param": "min-zoom",
-      "value": 0.7,
-      "help": "Each image is a random crop of the input, between this fraction and the full image (1 = no cropping)"
+      "value": 1,
+      "help": "Each image is a random crop of the input, between this fraction and the full image. Keep 1 for single-egg photos so the egg is not cut off."
     },
     {
       "name": "Crack partly visible eggs",
@@ -114,7 +100,7 @@
           "value": "false"
         }
       ],
-      "help": "Also crack eggs cut off by the image edge, when they are mostly visible"
+      "help": "Also crack the egg when it touches the edge of the photo (common in close-ups)"
     },
     {
       "name": "Output size",
