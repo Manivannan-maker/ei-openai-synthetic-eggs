@@ -3,29 +3,44 @@
   "type": "synthetic-data",
   "info": {
     "name": "OpenAI Egg Generator",
-    "description": "Generates cracked egg images and labels using OpenAI GPT Image models."
+    "description": "Adds realistic cracks to eggs in an input photo using OpenAI GPT Image models, and uploads the images with bounding boxes for cracked and intact eggs."
   },
   "parameters": [
     {
       "name": "OpenAI API key",
       "type": "secret",
       "param": "openai-api-key",
+      "value": "",
       "help": "Your OpenAI API key"
+    },
+    {
+      "name": "Input image",
+      "type": "string",
+      "param": "input-image",
+      "value": "egg1.png",
+      "help": "File name of an image in the block's input/ folder (for example egg1.png), or a direct URL to a JPEG, PNG or WebP image"
     },
     {
       "name": "Prompt",
       "type": "string",
       "param": "prompt",
       "multiline": true,
-      "value": "High quality image of eggs in a tray. One egg has a small visible crack. Industrial inspection camera. Natural lighting.",
-      "help": "Describe the image to generate"
+      "value": "Add a realistic hairline crack to the shell of this egg, with fine branching lines and a slight shadow inside the crack.",
+      "help": "How the crack should look"
     },
     {
-      "name": "Label",
+      "name": "Cracked label",
       "type": "string",
-      "param": "label",
-      "value": "cracked-egg",
-      "help": "Label for the uploaded images"
+      "param": "label-cracked",
+      "value": "Cracked",
+      "help": "Bounding box label for cracked eggs"
+    },
+    {
+      "name": "Intact label",
+      "type": "string",
+      "param": "label-intact",
+      "value": "Intact",
+      "help": "Bounding box label for intact eggs"
     },
     {
       "name": "Number of images",
@@ -35,11 +50,78 @@
       "help": "Each image is a paid API call"
     },
     {
-      "name": "Model",
+      "name": "Image model",
       "type": "string",
       "param": "model",
       "value": "gpt-image-2.6-flare",
-      "help": "OpenAI image model ID"
+      "help": "OpenAI image model ID used to draw the cracks"
+    },
+    {
+      "name": "Vision model",
+      "type": "string",
+      "param": "vision-model",
+      "value": "gpt-5.4",
+      "help": "OpenAI model ID used to find the eggs in the input image (not used when egg boxes are given)"
+    },
+    {
+      "name": "Egg boxes",
+      "type": "string",
+      "param": "egg-boxes",
+      "optional": true,
+      "value": "",
+      "help": "Optional. JSON array of [x, y, w, h] or [x, y, w, h, state] (state: intact, partial or cracked), as pixels or fractions 0-1. Leave empty to detect eggs automatically."
+    },
+    {
+      "name": "Max cracks per image",
+      "type": "int",
+      "param": "cracks-per-image",
+      "value": 1,
+      "help": "Each image gets between 1 and this many cracked eggs"
+    },
+    {
+      "name": "Min crack length",
+      "type": "float",
+      "param": "min-crack",
+      "value": 0.25,
+      "help": "Shortest crack, as a fraction of the egg's size"
+    },
+    {
+      "name": "Max crack length",
+      "type": "float",
+      "param": "max-crack",
+      "value": 0.85,
+      "help": "Longest crack, as a fraction of the egg's size"
+    },
+    {
+      "name": "Min zoom",
+      "type": "float",
+      "param": "min-zoom",
+      "value": 0.7,
+      "help": "Each image is a random crop of the input, between this fraction and the full image (1 = no cropping)"
+    },
+    {
+      "name": "Crack partly visible eggs",
+      "type": "select",
+      "param": "crack-partial",
+      "value": "true",
+      "valid": [
+        {
+          "label": "Yes",
+          "value": "true"
+        },
+        {
+          "label": "No",
+          "value": "false"
+        }
+      ],
+      "help": "Also crack eggs cut off by the image edge, when they are mostly visible"
+    },
+    {
+      "name": "Output size",
+      "type": "int",
+      "param": "output-size",
+      "value": 640,
+      "help": "Width and height of the uploaded images, in pixels"
     },
     {
       "name": "Upload category",
@@ -47,9 +129,18 @@
       "param": "upload-category",
       "value": "split",
       "valid": [
-        { "label": "Split between training and testing", "value": "split" },
-        { "label": "Training", "value": "training" },
-        { "label": "Testing", "value": "testing" }
+        {
+          "label": "Split between training and testing",
+          "value": "split"
+        },
+        {
+          "label": "Training",
+          "value": "training"
+        },
+        {
+          "label": "Testing",
+          "value": "testing"
+        }
       ],
       "help": "Where the generated images are added in your project"
     }
