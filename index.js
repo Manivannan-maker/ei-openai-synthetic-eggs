@@ -28,6 +28,7 @@ const crackPartial = !["false", "0", "no"].includes(String(args["crack-partial"]
 const detectOnly = args["detect-only"] === "true";
 const crackCount = parseInt(args["cracks-per-image"] ?? "1", 10);
 const count = parseInt(args["count"] ?? "1", 10);
+const intactShare = Math.min(1, Math.max(0, parseFloat(args["intact-share"] ?? "0")));
 const model = args["model"] ?? "gpt-image-2.6-flare";
 const minCrack = parseFloat(args["min-crack"] ?? "0.25");
 const maxCrack = parseFloat(args["max-crack"] ?? "0.85");
@@ -114,12 +115,16 @@ if (!eggs.some((e) => e.state === "intact" || (crackPartial && e.state === "part
 const input = { file: imageBuffer, eggs };
 
 let made = 0;
+// which images stay intact (no crack, no OpenAI call): round(count x share) of them, at random positions
+const intactCount = Math.round(count * intactShare);
+const intactAt = new Set([...Array(count).keys()].sort(() => Math.random() - 0.5).slice(0, intactCount));
+console.log(`Making ${count - intactCount} cracked and ${intactCount} intact images`);
 const usedSpots = []; // crack spots used so far, so each image gets a crack in a new place
 for (let i = 0; i < count; i++) {
     let result;
     try {
         result = await generateCrackedEgg({
-            client, model, input, prompt, labels, crackCount, minCrack, maxCrack, outSize, minZoom, crackPartial, usedSpots,
+            client, model, input, prompt, labels, crackCount, minCrack, maxCrack, outSize, minZoom, crackPartial, usedSpots, noCrack: intactAt.has(i),
         });
     } catch (e) {
         console.log(`Skipped image ${i + 1}: ${e.message}`);
@@ -137,7 +142,7 @@ for (let i = 0; i < count; i++) {
 
     const form = new FormData();
     form.append("data", new Blob([png], { type: "image/png" }), name);
-    const headers = { "x-api-key": eiKey, "x-label": labels.cracked, "x-bounding-boxes": JSON.stringify(boxes) };
+    const headers = { "x-api-key": eiKey, "x-label": boxes.some((b) => b.label === labels.cracked) ? labels.cracked : labels.intact, "x-bounding-boxes": JSON.stringify(boxes) };
     if (jobId) headers["x-synthetic-data-job-id"] = jobId;
 
     const res = await fetch(`${ingestion}/api/${category}/files`, { method: "POST", headers, body: form });

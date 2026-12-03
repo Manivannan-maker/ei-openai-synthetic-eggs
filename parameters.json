@@ -3,7 +3,7 @@
   "type": "synthetic-data",
   "info": {
     "name": "OpenAI Egg Generator",
-    "description": "Adds a realistic crack to the egg in a single-egg photo using OpenAI GPT Image models, and uploads the images with a bounding box for the egg."
+    "description": "Adds a realistic crack to the egg in a single-egg photo using OpenAI GPT Image models, plus uncracked images for the intact class, and uploads them with a bounding box for the egg."
   },
   "parameters": [
     {
@@ -48,6 +48,13 @@
       "param": "count",
       "value": 5,
       "help": "Each image is a paid API call"
+    },
+    {
+      "name": "Intact share",
+      "type": "float",
+      "param": "intact-share",
+      "value": 0.3,
+      "help": "Share of images left uncracked (0 to 1), labeled Intact. They get the same crop, colour and lighting changes, and cost no OpenAI call."
     },
     {
       "name": "Image model",

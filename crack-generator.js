@@ -140,7 +140,7 @@ function pickSpot(usedSpots) {
 //   state "intact"  = whole egg, may receive a new crack
 //   state "partial" = intact egg cut off by the image edge: labeled intact, never cracked
 //   state "cracked" = already cracked in the photo: labeled cracked, never edited
-export async function generateCrackedEgg({ client, model, input, prompt, labels, crackCount = 1, minCrack = 0.25, maxCrack = 0.85, outSize = 640, minZoom = 0.7, crackPartial = true, usedSpots = [] }) {
+export async function generateCrackedEgg({ client, model, input, prompt, labels, crackCount = 1, minCrack = 0.25, maxCrack = 0.85, outSize = 640, minZoom = 0.7, crackPartial = true, usedSpots = [], noCrack = false }) {
     let base = await sharp(input.file).rotate().resize(SIZE, SIZE, { fit: "fill" })
         .removeAlpha().png().toBuffer();
     let eggFracs = input.eggs;
@@ -161,62 +161,66 @@ export async function generateCrackedEgg({ client, model, input, prompt, labels,
     // the main egg of a single-egg photo stays crackable even when the crop cuts it
     const crackable = eggs.filter((e) => e.state === "intact" || (e.main && e.state !== "cracked") ||
         (crackPartial && e.state === "partial" && Math.min(e.w, e.h) >= 150));
-    if (!crackable.length) throw new Error("No intact eggs to crack in this view: check the detected eggs or lower min-zoom");
-    // random number of cracks, 1..crackCount, on random eggs
-    const nCracks = randInt(1, Math.max(1, Math.min(crackCount, crackable.length)));
+    if (!noCrack && !crackable.length) throw new Error("No intact eggs to crack in this view: check the detected eggs or lower min-zoom");
+    // random number of cracks, 1..crackCount, on random eggs (none for an intact image)
+    const nCracks = noCrack ? 0 : randInt(1, Math.max(1, Math.min(crackCount, crackable.length)));
     const chosen = shuffle(crackable).slice(0, nCracks);
 
     // vary shell colour: one mild shift, applied to every egg in the image
     const tint = { hue: Math.round(rand(-8, 8)), saturation: rand(0.88, 1.12), brightness: rand(0.93, 1.07) };
     for (const egg of eggs) base = await tintEgg(base, egg, tint);
 
-    // plan each crack ourselves, so we know exactly which eggs are cracked
+    // intact image: no crack and no OpenAI call; it still gets the same crop, tint, lighting and mirroring
+    let merged = base, cracks = [];
     const spots = [];
-    const cracks = chosen.map((egg) => {
-        const diam = Math.max(egg.w, egg.h);
-        const frac = rand(minCrack, maxCrack);
-        const spot = pickSpot([...usedSpots, ...spots]);
-        spots.push(spot);
-        return {
-            frac,
-            cx: egg.x + egg.w / 2 + spot.u * egg.w / 2,
-            cy: egg.y + egg.h / 2 + spot.v * egg.h / 2,
-            len: frac * diam, pad: 0.1 * diam, angle: spot.angle,
-        };
-    });
-    const shapes = await Promise.all(chosen.map((egg, i) => crackShape(egg, cracks[i])));
-    const shape = shapes.length === 1 ? shapes[0]
-        : await sharp({ create: { width: SIZE, height: SIZE, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
-            .composite(shapes.map((input) => ({ input }))).png().toBuffer();
-
-    // API mask: opaque everywhere except transparent holes where the cracks go
-    const apiMask = await sharp({ create: { width: SIZE, height: SIZE, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 1 } } })
-        .composite([{ input: shape, blend: "dest-out" }]).png().toBuffer();
-    // soft mask used to paste ONLY those regions of the edit back onto the original
-    const soft = await sharp(shape).ensureAlpha().extractChannel(3).blur(8).png().toBuffer();
-
-    const word = (f) => (f < 0.4 ? "short" : f < 0.7 ? "medium-length" : "long");
     const n = chosen.length;
-    const fullPrompt = `${prompt}\n` +
-        (n === 1
-            ? `There is one ${word(cracks[0].frac)} crack, and it lies only inside the transparent masked area on the egg shell. `
-            : `There are ${n} cracks, one in each transparent masked area on an egg shell (lengths: ${cracks.map((c) => word(c.frac)).join(", ")}). `) +
-        `Do not change anything outside the masked areas: keep the tray, the other eggs, the background, the lighting and the shell colours exactly as in the input photo.`;
+    if (!noCrack) {
+        // plan each crack ourselves, so we know exactly which eggs are cracked
+        cracks = chosen.map((egg) => {
+            const diam = Math.max(egg.w, egg.h);
+            const frac = rand(minCrack, maxCrack);
+            const spot = pickSpot([...usedSpots, ...spots]);
+            spots.push(spot);
+            return {
+                frac,
+                cx: egg.x + egg.w / 2 + spot.u * egg.w / 2,
+                cy: egg.y + egg.h / 2 + spot.v * egg.h / 2,
+                len: frac * diam, pad: 0.1 * diam, angle: spot.angle,
+            };
+        });
+        const shapes = await Promise.all(chosen.map((egg, i) => crackShape(egg, cracks[i])));
+        const shape = shapes.length === 1 ? shapes[0]
+            : await sharp({ create: { width: SIZE, height: SIZE, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 0 } } })
+                .composite(shapes.map((input) => ({ input }))).png().toBuffer();
 
-    // generative edit; reject results where the masked area went black or blown out, and retry
-    const baseMean = await regionMean(base, soft);
-    let edited = null;
-    for (let attempt = 0; attempt < 3 && !edited; attempt++) {
-        const raw = await callEdit(client, { model, base, apiMask, prompt: fullPrompt, attempt });
-        const candidate = await sharp(raw).resize(SIZE, SIZE, { fit: "fill" }).removeAlpha().png().toBuffer();
-        const ratio = (await regionMean(candidate, soft)) / Math.max(1, baseMean);
-        if (ratio >= 0.55 && ratio <= 1.6) edited = candidate;
-        else console.log(`Edit rejected (masked area brightness x${ratio.toFixed(2)}), attempt ${attempt + 1} of 3`);
+        // API mask: opaque everywhere except transparent holes where the cracks go
+        const apiMask = await sharp({ create: { width: SIZE, height: SIZE, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 1 } } })
+            .composite([{ input: shape, blend: "dest-out" }]).png().toBuffer();
+        // soft mask used to paste ONLY those regions of the edit back onto the original
+        const soft = await sharp(shape).ensureAlpha().extractChannel(3).blur(8).png().toBuffer();
+
+        const word = (f) => (f < 0.4 ? "short" : f < 0.7 ? "medium-length" : "long");
+        const fullPrompt = `${prompt}\n` +
+            (n === 1
+                ? `There is one ${word(cracks[0].frac)} crack, and it lies only inside the transparent masked area on the egg shell. `
+                : `There are ${n} cracks, one in each transparent masked area on an egg shell (lengths: ${cracks.map((c) => word(c.frac)).join(", ")}). `) +
+            `Do not change anything outside the masked areas: keep the tray, the other eggs, the background, the lighting and the shell colours exactly as in the input photo.`;
+
+        // generative edit; reject results where the masked area went black or blown out, and retry
+        const baseMean = await regionMean(base, soft);
+        let edited = null;
+        for (let attempt = 0; attempt < 3 && !edited; attempt++) {
+            const raw = await callEdit(client, { model, base, apiMask, prompt: fullPrompt, attempt });
+            const candidate = await sharp(raw).resize(SIZE, SIZE, { fit: "fill" }).removeAlpha().png().toBuffer();
+            const ratio = (await regionMean(candidate, soft)) / Math.max(1, baseMean);
+            if (ratio >= 0.55 && ratio <= 1.6) edited = candidate;
+            else console.log(`Edit rejected (masked area brightness x${ratio.toFixed(2)}), attempt ${attempt + 1} of 3`);
+        }
+        if (!edited) throw new Error("The model kept returning a bad edit for this image");
+        // composite back so everything outside the masks is untouched
+        const editedA = await withAlpha(await keepDetailOnly(edited, base), soft);
+        merged = await sharp(base).composite([{ input: editedA }]).png().toBuffer();
     }
-    if (!edited) throw new Error("The model kept returning a bad edit for this image");
-    // composite back so everything outside the masks is untouched
-    const editedA = await withAlpha(await keepDetailOnly(edited, base), soft);
-    const merged = await sharp(base).composite([{ input: editedA }]).png().toBuffer();
 
     // vary lighting, maybe mirror (all boxes are mirrored too), then resize
     let img = sharp(merged).linear(rand(0.85, 1.15), rand(-15, 15));
