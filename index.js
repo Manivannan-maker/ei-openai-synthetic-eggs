@@ -102,7 +102,7 @@ if (args["egg-boxes"]) {
     const egg = await findMainEgg(imageBuffer);
     if (!egg) throw new Error("Could not find an egg in the input image. Pass --egg-boxes with its position.");
     // in a close-up the main egg often touches the photo's edge; it is still the egg to crack
-    if (egg.state === "partial" && egg.w >= 0.4 && egg.h >= 0.4) egg.state = "intact";
+    if (egg.w >= 0.4 && egg.h >= 0.4) { egg.state = "intact"; egg.main = true; }
     eggs = [egg];
     console.log("Found main egg:", JSON.stringify(egg));
 }
@@ -114,17 +114,19 @@ if (!eggs.some((e) => e.state === "intact" || (crackPartial && e.state === "part
 const input = { file: imageBuffer, eggs };
 
 let made = 0;
+const usedSpots = []; // crack spots used so far, so each image gets a crack in a new place
 for (let i = 0; i < count; i++) {
     let result;
     try {
         result = await generateCrackedEgg({
-            client, model, input, prompt, labels, crackCount, minCrack, maxCrack, outSize, minZoom, crackPartial,
+            client, model, input, prompt, labels, crackCount, minCrack, maxCrack, outSize, minZoom, crackPartial, usedSpots,
         });
     } catch (e) {
         console.log(`Skipped image ${i + 1}: ${e.message}`);
         continue;
     }
     const { png, boxes, meta } = result;
+    usedSpots.push(...result.spots);
     made++;
     const name = `egg-${Date.now()}-${i}.png`;
     fs.writeFileSync(`output/${name}`, png);

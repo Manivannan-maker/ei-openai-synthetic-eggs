@@ -23,7 +23,7 @@ function transformEggs(eggs, cx0, cy0, s) {
         if (w <= 0 || h <= 0) continue;
         const visible = (w * h) / (w0 * h0);
         if (visible < 0.3 || w < 0.06 || h < 0.06) continue;
-        out.push({ x: x1, y: y1, w, h, state: e.state === "intact" && visible < 0.97 ? "partial" : e.state });
+        out.push({ x: x1, y: y1, w, h, main: e.main, state: e.state === "intact" && visible < 0.97 ? "partial" : e.state });
     }
     return out;
 }
@@ -108,7 +108,7 @@ async function callEdit(client, { model, base, apiMask, prompt, attempt = 0 }) {
         }
         const line = `<svg width="${SIZE}" height="${SIZE}" xmlns="http://www.w3.org/2000/svg">
           <rect width="${SIZE}" height="${SIZE}" fill="rgba(255,200,170,0.35)"/>
-          <path d="M300 520 L420 500 L470 540 L560 515 L640 560 L720 540" stroke="#2a1a10" stroke-width="3" fill="none"/></svg>`;
+          ${Array.from({ length: 32 }, (_, k) => `<path d="M0 ${k * 32 + 16} ${Array.from({ length: 16 }, (_, j) => `L${j * 64 + 64} ${k * 32 + 16 + (j % 2 ? 8 : -8)}`).join(" ")}" stroke="#2a1a10" stroke-width="3" fill="none"/>`).join("")}</svg>`;
         return sharp(base).composite([{ input: Buffer.from(line) }]).png().toBuffer();
     }
     const image = await toFile(base, "egg.png", { type: "image/png" });
@@ -117,11 +117,30 @@ async function callEdit(client, { model, base, apiMask, prompt, attempt = 0 }) {
     return Buffer.from(rsp.data[0].b64_json, "base64");
 }
 
+// Pick where on the egg a crack goes, as a spot relative to the egg: u, v in -1..1 across its width and height,
+// plus the crack's direction. Tries many random spots and keeps the one farthest from the spots already used
+// in this job, so every image gets its crack in a different place.
+function pickSpot(usedSpots) {
+    let best = null;
+    for (let k = 0; k < 60; k++) {
+        const r = 0.75 * Math.sqrt(Math.random()), t = rand(0, 2 * Math.PI);
+        const spot = { u: r * Math.cos(t), v: r * Math.sin(t), angle: rand(0, 180) };
+        let score = 10;
+        for (const s of usedSpots) {
+            const dAngle = Math.min(Math.abs(spot.angle - s.angle), 180 - Math.abs(spot.angle - s.angle)) / 90;
+            score = Math.min(score, Math.hypot(spot.u - s.u, spot.v - s.v) + 0.3 * dAngle);
+        }
+        if (!best || score > best.score) best = { ...spot, score };
+        if (!usedSpots.length) break;
+    }
+    return { u: best.u, v: best.v, angle: best.angle };
+}
+
 // input = { file: Buffer|path, eggs: [{ x, y, w, h, state }] }  (x,y,w,h are fractions 0..1 of the image)
 //   state "intact"  = whole egg, may receive a new crack
 //   state "partial" = intact egg cut off by the image edge: labeled intact, never cracked
 //   state "cracked" = already cracked in the photo: labeled cracked, never edited
-export async function generateCrackedEgg({ client, model, input, prompt, labels, crackCount = 1, minCrack = 0.25, maxCrack = 0.85, outSize = 640, minZoom = 0.7, crackPartial = true }) {
+export async function generateCrackedEgg({ client, model, input, prompt, labels, crackCount = 1, minCrack = 0.25, maxCrack = 0.85, outSize = 640, minZoom = 0.7, crackPartial = true, usedSpots = [] }) {
     let base = await sharp(input.file).rotate().resize(SIZE, SIZE, { fit: "fill" })
         .removeAlpha().png().toBuffer();
     let eggFracs = input.eggs;
@@ -137,9 +156,10 @@ export async function generateCrackedEgg({ client, model, input, prompt, labels,
         eggFracs = transformEggs(eggFracs, cx0, cy0, zoom);
     }
 
-    const eggs = eggFracs.map((e) => ({ ...toPx(e), state: e.state }));
+    const eggs = eggFracs.map((e) => ({ ...toPx(e), state: e.state, main: e.main }));
     // eligible: whole intact eggs, plus mostly visible edge eggs
-    const crackable = eggs.filter((e) => e.state === "intact" ||
+    // the main egg of a single-egg photo stays crackable even when the crop cuts it
+    const crackable = eggs.filter((e) => e.state === "intact" || (e.main && e.state !== "cracked") ||
         (crackPartial && e.state === "partial" && Math.min(e.w, e.h) >= 150));
     if (!crackable.length) throw new Error("No intact eggs to crack in this view: check the detected eggs or lower min-zoom");
     // random number of cracks, 1..crackCount, on random eggs
@@ -151,14 +171,17 @@ export async function generateCrackedEgg({ client, model, input, prompt, labels,
     for (const egg of eggs) base = await tintEgg(base, egg, tint);
 
     // plan each crack ourselves, so we know exactly which eggs are cracked
+    const spots = [];
     const cracks = chosen.map((egg) => {
         const diam = Math.max(egg.w, egg.h);
         const frac = rand(minCrack, maxCrack);
+        const spot = pickSpot([...usedSpots, ...spots]);
+        spots.push(spot);
         return {
             frac,
-            cx: egg.x + egg.w / 2 + rand(-0.22, 0.22) * egg.w,
-            cy: egg.y + egg.h / 2 + rand(-0.22, 0.22) * egg.h,
-            len: frac * diam, pad: 0.1 * diam, angle: rand(0, 180),
+            cx: egg.x + egg.w / 2 + spot.u * egg.w / 2,
+            cy: egg.y + egg.h / 2 + spot.v * egg.h / 2,
+            len: frac * diam, pad: 0.1 * diam, angle: spot.angle,
         };
     });
     const shapes = await Promise.all(chosen.map((egg, i) => crackShape(egg, cracks[i])));
@@ -209,5 +232,5 @@ export async function generateCrackedEgg({ client, model, input, prompt, labels,
         return { label: cracked ? labels.cracked : labels.intact,
                  x: Math.round(x * s), y: Math.round(e.y * s), width: Math.round(e.w * s), height: Math.round(e.h * s) };
     });
-    return { png, boxes, meta: { newCracks: n, lengths: cracks.map((c) => +c.frac.toFixed(2)) } };
+    return { png, boxes, meta: { newCracks: n, lengths: cracks.map((c) => +c.frac.toFixed(2)), spots: spots.map((p) => [+p.u.toFixed(2), +p.v.toFixed(2), Math.round(p.angle)]) }, spots };
 }
