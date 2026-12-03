@@ -24,7 +24,7 @@ if (!inputImage) throw new Error("--input-image is required");
 
 const labels = { cracked: args["label-cracked"] ?? "Cracked", intact: args["label-intact"] ?? "Intact" };
 const minZoom = parseFloat(args["min-zoom"] ?? "1"); // 1 = no crop, keeps the whole egg in view
-const crackPartial = args["crack-partial"] !== "false";
+const crackPartial = !["false", "0", "no"].includes(String(args["crack-partial"] ?? "true").toLowerCase());
 const detectOnly = args["detect-only"] === "true";
 const crackCount = parseInt(args["cracks-per-image"] ?? "1", 10);
 const count = parseInt(args["count"] ?? "1", 10);
@@ -101,6 +101,8 @@ if (args["egg-boxes"]) {
 } else {
     const egg = await findMainEgg(imageBuffer);
     if (!egg) throw new Error("Could not find an egg in the input image. Pass --egg-boxes with its position.");
+    // in a close-up the main egg often touches the photo's edge; it is still the egg to crack
+    if (egg.state === "partial" && egg.w >= 0.4 && egg.h >= 0.4) egg.state = "intact";
     eggs = [egg];
     console.log("Found main egg:", JSON.stringify(egg));
 }

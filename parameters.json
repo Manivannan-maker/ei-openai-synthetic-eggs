@@ -100,7 +100,7 @@
           "value": "false"
         }
       ],
-      "help": "Also crack the egg when it touches the edge of the photo (common in close-ups)"
+      "help": "Also crack eggs cut off by the photo's edge, when they are mostly visible. The main egg of a single-egg photo is always cracked."
     },
     {
       "name": "Output size",
