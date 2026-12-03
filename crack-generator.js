@@ -88,13 +88,27 @@ async function regionMean(png, softPng) {
     return wsum ? sum / wsum : 0;
 }
 
+// Keep only the fine detail of the edit (the crack lines) and take colour and shading from the
+// original photo: out = original_blurred + (edited - edited_blurred). The model often shifts the
+// shell's tone inside the mask; without this, that shift shows as a visible oval patch.
+async function keepDetailOnly(edited, base, sigma = 6) {
+    const raw = (img) => sharp(img).removeAlpha().raw().toBuffer();
+    const [e, eb, bb] = await Promise.all([
+        raw(edited), raw(await sharp(edited).blur(sigma).png().toBuffer()), raw(await sharp(base).blur(sigma).png().toBuffer()),
+    ]);
+    const out = Buffer.alloc(e.length);
+    for (let i = 0; i < e.length; i++) out[i] = Math.max(0, Math.min(255, bb[i] + e[i] - eb[i]));
+    return sharp(out, { raw: { width: SIZE, height: SIZE, channels: 3 } }).png().toBuffer();
+}
+
 async function callEdit(client, { model, base, apiMask, prompt, attempt = 0 }) {
     if (process.env.STUB_EDIT) { // local test without calling OpenAI
         if (process.env.STUB_BAD_FIRST && attempt === 0) {
             return sharp({ create: { width: SIZE, height: SIZE, channels: 3, background: { r: 0, g: 0, b: 0 } } }).png().toBuffer();
         }
         const line = `<svg width="${SIZE}" height="${SIZE}" xmlns="http://www.w3.org/2000/svg">
-          <rect width="${SIZE}" height="${SIZE}" fill="rgba(255,0,0,0.5)"/></svg>`;
+          <rect width="${SIZE}" height="${SIZE}" fill="rgba(255,200,170,0.35)"/>
+          <path d="M300 520 L420 500 L470 540 L560 515 L640 560 L720 540" stroke="#2a1a10" stroke-width="3" fill="none"/></svg>`;
         return sharp(base).composite([{ input: Buffer.from(line) }]).png().toBuffer();
     }
     const image = await toFile(base, "egg.png", { type: "image/png" });
@@ -156,7 +170,7 @@ export async function generateCrackedEgg({ client, model, input, prompt, labels,
     const apiMask = await sharp({ create: { width: SIZE, height: SIZE, channels: 4, background: { r: 0, g: 0, b: 0, alpha: 1 } } })
         .composite([{ input: shape, blend: "dest-out" }]).png().toBuffer();
     // soft mask used to paste ONLY those regions of the edit back onto the original
-    const soft = await sharp(shape).ensureAlpha().extractChannel(3).blur(4).png().toBuffer();
+    const soft = await sharp(shape).ensureAlpha().extractChannel(3).blur(8).png().toBuffer();
 
     const word = (f) => (f < 0.4 ? "short" : f < 0.7 ? "medium-length" : "long");
     const n = chosen.length;
@@ -178,7 +192,7 @@ export async function generateCrackedEgg({ client, model, input, prompt, labels,
     }
     if (!edited) throw new Error("The model kept returning a bad edit for this image");
     // composite back so everything outside the masks is untouched
-    const editedA = await withAlpha(edited, soft);
+    const editedA = await withAlpha(await keepDetailOnly(edited, base), soft);
     const merged = await sharp(base).composite([{ input: editedA }]).png().toBuffer();
 
     // vary lighting, maybe mirror (all boxes are mirrored too), then resize
