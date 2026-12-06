@@ -3,7 +3,7 @@ import path from "path";
 import sharp from "sharp";
 import OpenAI from "openai";
 import { generateCrackedEgg } from "./crack-generator.js";
-import { detectEggs, drawEggBoxes } from "./egg-detector.js";
+import { findMainEgg, drawEggBoxes } from "./single-egg.js";
 
 // Parse args: a flag followed by another flag (or nothing) is treated as true
 const args = {};
@@ -23,12 +23,12 @@ const inputImage = args["input-image"];
 if (!inputImage) throw new Error("--input-image is required");
 
 const labels = { cracked: args["label-cracked"] ?? "Cracked", intact: args["label-intact"] ?? "Intact" };
-const minZoom = parseFloat(args["min-zoom"] ?? "0.7");
-const crackPartial = args["crack-partial"] !== "false";
-const visionModel = args["vision-model"] ?? "gpt-5.4";
+const minZoom = parseFloat(args["min-zoom"] ?? "1"); // 1 = no crop, keeps the whole egg in view
+const crackPartial = !["false", "0", "no"].includes(String(args["crack-partial"] ?? "true").toLowerCase());
 const detectOnly = args["detect-only"] === "true";
 const crackCount = parseInt(args["cracks-per-image"] ?? "1", 10);
 const count = parseInt(args["count"] ?? "1", 10);
+const intactShare = Math.min(1, Math.max(0, parseFloat(args["intact-share"] ?? "0")));
 const model = args["model"] ?? "gpt-image-2.6-flare";
 const minCrack = parseFloat(args["min-crack"] ?? "0.25");
 const maxCrack = parseFloat(args["max-crack"] ?? "0.85");
@@ -94,34 +94,44 @@ async function parseBoxes(raw, imageBuffer) {
 const imageBuffer = await loadInput(inputImage);
 fs.mkdirSync("output", { recursive: true });
 
-// Egg locations: typed in (--egg-boxes), or found automatically by a vision model, once per job
+// Egg location: typed in (--egg-boxes), or the one main egg found locally from its colour (no API call)
 let eggs;
 if (args["egg-boxes"]) {
     eggs = await parseBoxes(args["egg-boxes"], imageBuffer);
     console.log(`Using ${eggs.length} egg boxes from --egg-boxes`);
 } else {
-    eggs = await detectEggs(client, imageBuffer, sniffMime(imageBuffer), visionModel);
-    console.log(`Detected ${eggs.length} eggs with ${visionModel}:`, eggs.map((e) => e.state).join(", "));
+    const egg = await findMainEgg(imageBuffer);
+    if (!egg) throw new Error("Could not find an egg in the input image. Pass --egg-boxes with its position.");
+    // in a close-up the main egg often touches the photo's edge; it is still the egg to crack
+    if (egg.w >= 0.4 && egg.h >= 0.4) { egg.state = "intact"; egg.main = true; }
+    eggs = [egg];
+    console.log("Found main egg:", JSON.stringify(egg));
 }
 await drawEggBoxes(imageBuffer, eggs, "output/detected-eggs.png"); // local check only, not uploaded
 if (detectOnly) { console.log("Wrote output/detected-eggs.png"); process.exit(0); }
-if (!eggs.some((e) => e.state === "intact")) {
-    throw new Error("No whole intact eggs were found to crack. Check output/detected-eggs.png or pass --egg-boxes.");
+if (!eggs.some((e) => e.state === "intact" || (crackPartial && e.state === "partial"))) {
+    throw new Error("No egg was found that can be cracked. Check output/detected-eggs.png or pass --egg-boxes.");
 }
 const input = { file: imageBuffer, eggs };
 
 let made = 0;
+// which images stay intact (no crack, no OpenAI call): round(count x share) of them, at random positions
+const intactCount = Math.round(count * intactShare);
+const intactAt = new Set([...Array(count).keys()].sort(() => Math.random() - 0.5).slice(0, intactCount));
+console.log(`Making ${count - intactCount} cracked and ${intactCount} intact images`);
+const usedSpots = []; // crack spots used so far, so each image gets a crack in a new place
 for (let i = 0; i < count; i++) {
     let result;
     try {
         result = await generateCrackedEgg({
-            client, model, input, prompt, labels, crackCount, minCrack, maxCrack, outSize, minZoom, crackPartial,
+            client, model, input, prompt, labels, crackCount, minCrack, maxCrack, outSize, minZoom, crackPartial, usedSpots, noCrack: intactAt.has(i),
         });
     } catch (e) {
         console.log(`Skipped image ${i + 1}: ${e.message}`);
         continue;
     }
     const { png, boxes, meta } = result;
+    usedSpots.push(...result.spots);
     made++;
     const name = `egg-${Date.now()}-${i}.png`;
     fs.writeFileSync(`output/${name}`, png);
@@ -132,7 +142,7 @@ for (let i = 0; i < count; i++) {
 
     const form = new FormData();
     form.append("data", new Blob([png], { type: "image/png" }), name);
-    const headers = { "x-api-key": eiKey, "x-label": labels.cracked, "x-bounding-boxes": JSON.stringify(boxes) };
+    const headers = { "x-api-key": eiKey, "x-label": boxes.some((b) => b.label === labels.cracked) ? labels.cracked : labels.intact, "x-bounding-boxes": JSON.stringify(boxes) };
     if (jobId) headers["x-synthetic-data-job-id"] = jobId;
 
     const res = await fetch(`${ingestion}/api/${category}/files`, { method: "POST", headers, body: form });
