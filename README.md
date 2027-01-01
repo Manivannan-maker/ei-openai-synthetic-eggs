@@ -1,6 +1,6 @@
 # OpenAI Egg Generator: synthetic data block for Edge Impulse
 
-![Egg crack detection with OpenAI + Edge Impulse on Arduino UNO Q](docs/cover.gif)
+![Egg crack detection with OpenAI + Edge Impulse on Arduino UNO Q](https://hackster.imgix.net/uploads/attachments/2047000/egg-crack-cover_NoFy8rw2Fm.gif)
 
 A custom [synthetic data block](https://docs.edgeimpulse.com/studio/organizations/custom-blocks/custom-synthetic-data-blocks) for [Edge Impulse](https://edgeimpulse.com) that turns one photo of an egg in a tray into a labeled object-detection dataset of **Cracked** and **Intact** eggs. An OpenAI GPT Image model paints the cracks, and the block uploads every image to your Edge Impulse project already labeled with bounding boxes, ready for training.
 
@@ -306,8 +306,11 @@ Open **Model testing → Classify all**. Results on the test set, which mixes ge
 
 | Metric | Value |
 |---|---|
-| mAP@50 | 0.67 – 0.72 (across training runs) |
-| mAP@75 | 0.65 – 0.71 |
+| mAP@50 | 0.72 |
+| mAP (IoU 0.50–0.95) | 0.59 |
+| mAP@75 | 0.71 |
+| Precision | 68.3% |
+| Recall (max 100 detections) | 0.70 |
 | Real cracked test eggs found | 21 of 25 |
 
 Generated samples are found almost perfectly, and most real cracked eggs are found too. The gap that remains comes from real cracks looking different from painted ones (thicker, darker, sometimes dented). Adding 20–30 real photos to the training set closes most of it.
