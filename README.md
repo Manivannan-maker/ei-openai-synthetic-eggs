@@ -2,6 +2,8 @@
 
 A [synthetic data block](https://docs.edgeimpulse.com/docs/edge-impulse-studio/data-acquisition/synthetic-data) for Edge Impulse that turns one photo of an egg in a tray into a labeled object-detection dataset of **Cracked** and **Intact** eggs.
 
+https://www.hackster.io/manivannan/egg-crack-detection-with-a-synthetic-data-generator-522f7c
+
 For each image it:
 
 1. finds the egg in the input photo, or uses the boxes you give it;
